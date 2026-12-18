@@ -66,7 +66,7 @@ mod consts {
 }
 use self::consts::*;
 
-/// HCLK must be at least 25MHz to use the ethernet peripheral.
+/// HCLK is below 25 MHz or the Ethernet DMA reset timed out.
 #[derive(Debug)]
 pub struct WrongClock;
 
@@ -83,7 +83,9 @@ impl<'rx, 'tx> Eth<'rx, 'tx> {
     ///
     /// Make sure that the buffers reside in a memory region that is
     /// accessible by the peripheral. Core-Coupled Memory (CCM) is
-    /// usually not accessible. HCLK must be at least 25MHz.
+    /// usually not accessible. HCLK must be at least 25 MHz.
+    /// Provide RMII REF_CLK before calling this function. Without it,
+    /// the DMA cannot finish resetting and this returns `WrongClock`.
     ///
     /// Uses an interrupt free critical section to turn on the ethernet clock
     /// for STM32F7xx.
@@ -132,7 +134,7 @@ impl<'rx, 'tx> Eth<'rx, 'tx> {
             _ => ETH_MACMIIAR_CR_HCLK_DIV_102,
         };
 
-        self.reset_dma_and_wait();
+        self.reset_dma_and_wait()?;
 
         // set clock range in MAC MII address register
         self.eth_mac
@@ -233,12 +235,16 @@ impl<'rx, 'tx> Eth<'rx, 'tx> {
         Ok(())
     }
 
-    /// reset DMA bus mode register
-    fn reset_dma_and_wait(&self) {
+    fn reset_dma_and_wait(&self) -> Result<(), WrongClock> {
         self.eth_dma.dmabmr.modify(|_, w| w.sr().set_bit());
 
-        // Wait until done
-        while self.eth_dma.dmabmr.read().sr().bit_is_set() {}
+        // Allow at least 10 ms at 66.7 MHz even at one poll per cycle.
+        for _ in 0..700_000 {
+            if self.eth_dma.dmabmr.read().sr().bit_is_clear() {
+                return Ok(());
+            }
+        }
+        Err(WrongClock)
     }
 
     /// Enable RX and TX interrupts
